@@ -433,6 +433,12 @@ export function claimStep(agentId: string): ClaimResult {
      JOIN runs r ON r.id = s.run_id
      WHERE s.agent_id = ? AND s.status = 'pending'
        AND r.status NOT IN ('failed', 'cancelled')
+       AND NOT EXISTS (
+       SELECT 1 FROM steps prev
+       WHERE prev.run_id = s.run_id
+         AND prev.step_index < s.step_index
+         AND prev.status NOT IN ('done', 'skipped')
+     ORDER BY s.step_index ASC
      LIMIT 1`
   ).get(agentId) as { id: string; step_id: string; run_id: string; input_template: string; type: string; loop_config: string | null } | undefined;
 
@@ -826,6 +832,11 @@ function advancePipeline(runId: string): { advanced: boolean; runCompleted: bool
   ).get(runId) as { id: string } | undefined;
 
   if (!next && incomplete) {
+    return { advanced: false, runCompleted: false };
+  }
+
+  // Guard: don't advance if any earlier step is still in progress
+  if (next && incomplete) {
     return { advanced: false, runCompleted: false };
   }
 

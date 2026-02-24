@@ -29,12 +29,14 @@ Step 3 — Do the work described in the input. Format your output with KEY: valu
 
 Step 4 — MANDATORY: Report completion (do this IMMEDIATELY after finishing the work):
 \`\`\`
-cat <<'ANTFARM_EOF' > /tmp/antfarm-step-output.txt
+rm -f /tmp/antfarm-step-output-\${stepId}.txt          # ← pre-write cleanup
+cat <<'ANTFARM_EOF' > /tmp/antfarm-step-output-\${stepId}.txt
 STATUS: done
 CHANGES: what you did
 TESTS: what tests you ran
 ANTFARM_EOF
-cat /tmp/antfarm-step-output.txt | node ${cli} step complete "<stepId>"
+cat /tmp/antfarm-step-output-\${stepId}.txt | node ${cli} step complete "<stepId>"
+rm -f /tmp/antfarm-step-output-\${stepId}.txt          # ← post-read cleanup
 \`\`\`
 
 If the work FAILED:
@@ -66,12 +68,14 @@ Do the work described in the input. Format your output with KEY: value lines as 
 
 MANDATORY: Report completion (do this IMMEDIATELY after finishing the work):
 \`\`\`
-cat <<'ANTFARM_EOF' > /tmp/antfarm-step-output.txt
+rm -f /tmp/antfarm-step-output-\${stepId}.txt          # ← pre-write cleanup
+cat <<'ANTFARM_EOF' > /tmp/antfarm-step-output-\${stepId}.txt
 STATUS: done
 CHANGES: what you did
 TESTS: what tests you ran
 ANTFARM_EOF
-cat /tmp/antfarm-step-output.txt | node ${cli} step complete "<stepId>"
+cat /tmp/antfarm-step-output-\${stepId}.txt | node ${cli} step complete "<stepId>"
+rm -f /tmp/antfarm-step-output-\${stepId}.txt          # ← post-read cleanup
 \`\`\`
 
 If the work FAILED:
