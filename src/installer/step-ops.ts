@@ -438,6 +438,7 @@ export function claimStep(agentId: string): ClaimResult {
        WHERE prev.run_id = s.run_id
          AND prev.step_index < s.step_index
          AND prev.status NOT IN ('done', 'skipped')
+       )
      ORDER BY s.step_index ASC
      LIMIT 1`
   ).get(agentId) as { id: string; step_id: string; run_id: string; input_template: string; type: string; loop_config: string | null } | undefined;

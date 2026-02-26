@@ -35,13 +35,13 @@ STATUS: done
 CHANGES: what you did
 TESTS: what tests you ran
 ANTFARM_EOF
-cat /tmp/antfarm-step-output-\${stepId}.txt | node ${cli} step complete "<stepId>"
+cat /tmp/antfarm-step-output-\${stepId}.txt | node ${cli} step complete "\${stepId}"
 rm -f /tmp/antfarm-step-output-\${stepId}.txt          # ← post-read cleanup
 \`\`\`
 
 If the work FAILED:
 \`\`\`
-node ${cli} step fail "<stepId>" "description of what went wrong"
+node ${cli} step fail "\${stepId}" "description of what went wrong"
 \`\`\`
 
 RULES:
@@ -74,13 +74,13 @@ STATUS: done
 CHANGES: what you did
 TESTS: what tests you ran
 ANTFARM_EOF
-cat /tmp/antfarm-step-output-\${stepId}.txt | node ${cli} step complete "<stepId>"
+cat /tmp/antfarm-step-output-\${stepId}.txt | node ${cli} step complete "\${stepId}"
 rm -f /tmp/antfarm-step-output-\${stepId}.txt          # ← post-read cleanup
 \`\`\`
 
 If the work FAILED:
 \`\`\`
-node ${cli} step fail "<stepId>" "description of what went wrong"
+node ${cli} step fail "\${stepId}" "description of what went wrong"
 \`\`\`
 
 RULES:
