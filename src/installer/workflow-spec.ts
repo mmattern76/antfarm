@@ -32,6 +32,12 @@ export async function loadWorkflowSpec(workflowDir: string): Promise<WorkflowSpe
     if (rawStep.loop) {
       step.loop = parseLoopConfig(rawStep.loop);
     }
+    if (rawStep.routes) {
+      step.routes = rawStep.routes;
+    }
+    if (rawStep.next_step) {
+      step.next_step = rawStep.next_step;
+    }
   }
   validateSteps(parsed.steps, workflowDir);
   return parsed;
@@ -118,6 +124,50 @@ function validateSteps(steps: WorkflowStep[], workflowDir: string) {
         if (!ids.has(step.loop.verifyStep)) {
           throw new Error(`workflow.yml step "${step.id}" loop.verify_step references unknown step "${step.loop.verifyStep}"`);
         }
+      }
+    }
+  }
+
+  // Validate routing config references
+  const allStepIds = Array.from(ids);
+  const stepIndexMap: Record<string, number> = {};
+  steps.forEach((s, i) => { stepIndexMap[s.id] = i; });
+
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+
+    if (step.routes) {
+      for (const [outputKey, mapping] of Object.entries(step.routes)) {
+        if (typeof mapping !== 'object' || mapping === null) {
+          throw new Error(`workflow.yml step "${step.id}" routes.${outputKey} must be an object`);
+        }
+        for (const [value, targetStepId] of Object.entries(mapping)) {
+          if (!ids.has(targetStepId)) {
+            throw new Error(`workflow.yml step "${step.id}" routes.${outputKey}.${value} references unknown step "${targetStepId}"`);
+          }
+          if (stepIndexMap[targetStepId] <= i) {
+            throw new Error(`workflow.yml step "${step.id}" routes.${outputKey}.${value} target "${targetStepId}" must be after current step`);
+          }
+        }
+      }
+    }
+
+    if (step.next_step) {
+      if (!ids.has(step.next_step)) {
+        throw new Error(`workflow.yml step "${step.id}" next_step references unknown step "${step.next_step}"`);
+      }
+      if (stepIndexMap[step.next_step] <= i) {
+        throw new Error(`workflow.yml step "${step.id}" next_step "${step.next_step}" must be after current step`);
+      }
+    }
+
+    if (step.on_fail?.on_exhausted && 'goto' in step.on_fail.on_exhausted) {
+      const gotoTarget = (step.on_fail.on_exhausted as any).goto as string;
+      if (!ids.has(gotoTarget)) {
+        throw new Error(`workflow.yml step "${step.id}" on_fail.on_exhausted.goto references unknown step "${gotoTarget}"`);
+      }
+      if (stepIndexMap[gotoTarget] <= i) {
+        throw new Error(`workflow.yml step "${step.id}" on_fail.on_exhausted.goto "${gotoTarget}" must be after current step`);
       }
     }
   }

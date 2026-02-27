@@ -35,7 +35,7 @@ export type PollingConfig = {
 export type WorkflowStepFailure = {
   retry_step?: string;
   max_retries?: number;
-  on_exhausted?: { escalate_to: string } | { escalate_to?: string } | undefined;
+  on_exhausted?: { escalate_to?: string; goto?: string };
   escalate_to?: string;
 };
 
@@ -56,6 +56,8 @@ export type WorkflowStep = {
   expects: string;
   max_retries?: number;
   on_fail?: WorkflowStepFailure;
+  routes?: Record<string, Record<string, string>>;
+  next_step?: string;
 };
 
 export type Story = {
