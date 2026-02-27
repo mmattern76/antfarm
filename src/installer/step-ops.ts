@@ -88,6 +88,129 @@ export function resolveTemplate(template: string, context: Record<string, string
 }
 
 /**
+ * Determine routing target for a completed step.
+ * Checks routes (conditional) then next_step (static).
+ * Returns null if no routing applies (use default linear advance).
+ */
+
+export function resolveRoutingTarget(stepId: string, parsedOutput: Record<string, string>): { targetStepId: string; jumpType: 'routes' | 'next_step' } | null 
+{
+  const db = getDb();
+  const step = db.prepare(
+    "SELECT routes, next_step FROM steps WHERE id = ?"
+  ).get(stepId) as { routes: string | null; next_step: string | null } | undefined;
+
+  if (!step) return null;
+
+  // Priority 1: routes (conditional branching based on output key)
+  if (step.routes) {
+    try {
+      const routes: Record<string, Record<string, string>> = JSON.parse(step.routes);
+      for (const [outputKey, mapping] of Object.entries(routes)) {
+        const outputValue = parsedOutput[outputKey.toLowerCase()]?.toLowerCase();
+        if (outputValue && mapping[outputValue]) {
+          logger.info("Route match: " + outputKey + "=" + outputValue + " -> " + mapping[outputValue], { stepId });
+          return { targetStepId: mapping[outputValue], jumpType: 'routes' };
+       }
+     }
+
+     // Routes defined but no match — log and fall through
+     logger.warn(`Routes defined but no match for output keys: ${JSON.stringify(Object.keys(parsedOutput))}`, { stepId });
+    } catch (e) {
+      logger.error("Failed to parse routes JSON: " + e, { stepId });
+    }
+  }
+
+  // Priority 2: next_step (static forward jump)
+  if (step.next_step) {
+    return { targetStepId: step.next_step, jumpType: 'next_step' };
+  }
+  return null;
+}
+
+/**
+ * Jump to a target step, skipping intermediate steps.
+ *
+ * Skip behavior depends on jump type:
+ *
+ *
+ * 'routes' / 'on_exhausted_goto': Exclusive branch — skip ALL other
+ * waiting steps after current (this is a branch selector).
+ * 'next_step': Forward jump — skip only steps between current and target.
+ * Can re-activate 'skipped' steps (needed for chains like:
+ * route(routes→fix) skips merge, then fix(next_step→merge) re-activates it).
+ */
+
+function jumpToStep(
+runId: string,
+currentStepIndex: number,
+targetStepId: string,
+jumpType: 'routes' | 'next_step' | 'on_exhausted_goto'
+): boolean {
+  const db = getDb();
+
+  // Find all steps for this run
+  const steps = db.prepare(
+    "SELECT id, step_id, step_index, status FROM steps WHERE run_id = ? ORDER BY step_index ASC"
+  ).all(runId) as { id: string; step_id: string; step_index: number; status: string }[];
+
+  const targetStep = steps.find(s => s.step_id === targetStepId);
+  if (!targetStep) {
+    logger.error('Route target ' + targetStepId + ' not found in run ' + runId);
+    return false;
+  }
+
+  if (targetStep.step_index <= currentStepIndex) {
+    logger.error('Route target ' + targetStepId + ' is not after current step (backward jumps not supported)');
+    return false;
+  }
+ 
+  const now = new Date().toISOString();
+  const wfId = getWorkflowId(runId);
+  if (jumpType === 'routes' || jumpType === 'on_exhausted_goto') {
+    // Exclusive branch: skip ALL waiting steps after current, except target
+    for (const s of steps) {
+      if (s.step_index > currentStepIndex
+         && s.id !== targetStep.id
+         && s.status === 'waiting') 
+      {
+        db.prepare(
+          "UPDATE steps SET status = 'skipped', updated_at = ? WHERE id = ?"
+        ).run(now, s.id);
+        logger.info(`Routing: skipped step "${s.step_id}"`, { runId });
+        emitEvent({ ts: now, event: "step.skipped", runId, workflowId: wfId, stepId: s.step_id });
+      }
+    }
+  } else {
+    // next_step: skip only steps between current and target
+    for (const s of steps) {
+      if (s.step_index > currentStepIndex
+         && s.step_index < targetStep.step_index
+         && s.status === 'waiting') 
+      {
+        db.prepare(
+          "UPDATE steps SET status = 'skipped', updated_at = ? WHERE id = ?"
+        ).run(now, s.id);
+        logger.info(`Routing: skipped step "${s.step_id}"`, { runId });
+        emitEvent({ ts: now, event: "step.skipped", runId, workflowId: wfId, stepId: s.step_id });
+      }
+    }
+  }
+  
+  // Activate the target step — may re-activate from 'skipped'
+  if (['waiting', 'skipped'].includes(targetStep.status)) {
+    db.prepare(
+      "UPDATE steps SET status = 'pending', updated_at = ? WHERE id = ?"
+    ).run(now, targetStep.id);
+    logger.info('Routing: activated step ' + targetStep.step_id + ' (was ' + targetStep.status + ')', { runId });
+    emitEvent({ ts: now, event: "pipeline.routed", runId, workflowId: wfId, stepId: targetStep.step_id, detail: jumpType + " from index " + currentStepIndex });
+    emitEvent({ ts: now, event: "step.pending", runId, workflowId: wfId, stepId: targetStep.step_id });
+    return true;
+    }
+    logger.warn('Route target ' + targetStepId + ' is in status ' + targetStep.status + ' - cannot activate');
+    return false;
+  }
+/**
  * Get the workspace path for an OpenClaw agent by its id.
  */
 function getAgentWorkspacePath(agentId: string): string | null {
@@ -433,6 +556,13 @@ export function claimStep(agentId: string): ClaimResult {
      JOIN runs r ON r.id = s.run_id
      WHERE s.agent_id = ? AND s.status = 'pending'
        AND r.status NOT IN ('failed', 'cancelled')
+       AND NOT EXISTS (
+       SELECT 1 FROM steps prev
+       WHERE prev.run_id = s.run_id
+         AND prev.step_index < s.step_index
+         AND prev.status NOT IN ('done', 'skipped')
+       )
+     ORDER BY s.step_index ASC
      LIMIT 1`
   ).get(agentId) as { id: string; step_id: string; run_id: string; input_template: string; type: string; loop_config: string | null } | undefined;
 
@@ -666,8 +796,18 @@ export function completeStep(stepId: string, output: string): { advanced: boolea
     "UPDATE steps SET status = 'done', output = ?, updated_at = datetime('now') WHERE id = ?"
   ).run(output, stepId);
   emitEvent({ ts: new Date().toISOString(), event: "step.done", runId: step.run_id, workflowId: getWorkflowId(step.run_id), stepId: step.step_id });
-  logger.info(`Step completed: ${step.step_id}`, { runId: step.run_id, stepId: step.step_id });
-
+  logger.info(`Step completed: ${step.step_id}, { runId: step.run_id, stepId: step.step_id }`);
+  
+  // --- Routing: check for routes or next_step ---
+  const routingTarget = resolveRoutingTarget(stepId, parsed);
+  if (routingTarget) {
+    const jumped = jumpToStep(step.run_id, step.step_index, routingTarget.targetStepId, routingTarget.jumpType);
+    if (jumped) {
+      return { advanced: true, runCompleted: false };
+    }
+    // Jump failed — fall through to default linear advance
+    logger.warn(`Routing jump to "${routingTarget.targetStepId}" failed, falling through to linear`, { runId: step.run_id });
+  }
   return advancePipeline(step.run_id);
 }
 
@@ -829,6 +969,11 @@ function advancePipeline(runId: string): { advanced: boolean; runCompleted: bool
     return { advanced: false, runCompleted: false };
   }
 
+  // Guard: don't advance if any earlier step is still in progress
+  if (next && incomplete) {
+    return { advanced: false, runCompleted: false };
+  }
+
   const wfId = getWorkflowId(runId);
   if (next) {
     db.prepare(
@@ -842,7 +987,7 @@ function advancePipeline(runId: string): { advanced: boolean; runCompleted: bool
       "UPDATE runs SET status = 'completed', updated_at = datetime('now') WHERE id = ?"
     ).run(runId);
     emitEvent({ ts: new Date().toISOString(), event: "run.completed", runId, workflowId: wfId });
-    logger.info("Run completed", { runId, workflowId: wfId });
+    logger.info(`"Run completed"`, { runId, workflowId: wfId });
     archiveRunProgress(runId);
     scheduleRunCronTeardown(runId);
     return { advanced: false, runCompleted: true };
@@ -896,26 +1041,42 @@ export function failStep(stepId: string, error: string): { retrying: boolean; ru
     if (story) {
       const storyRow = db.prepare("SELECT story_id, title FROM stories WHERE id = ?").get(step.current_story_id!) as { story_id: string; title: string } | undefined;
       const newRetry = story.retry_count + 1;
-      if (newRetry > story.max_retries) {
-        // Story retries exhausted
-        db.prepare("UPDATE stories SET status = 'failed', retry_count = ?, updated_at = datetime('now') WHERE id = ?").run(newRetry, story.id);
-        db.prepare("UPDATE steps SET status = 'failed', output = ?, current_story_id = NULL, updated_at = datetime('now') WHERE id = ?").run(error, stepId);
-        db.prepare("UPDATE runs SET status = 'failed', updated_at = datetime('now') WHERE id = ?").run(step.run_id);
-        const wfId = getWorkflowId(step.run_id);
-        emitEvent({ ts: new Date().toISOString(), event: "story.failed", runId: step.run_id, workflowId: wfId, stepId: stepId, storyId: storyRow?.story_id, storyTitle: storyRow?.title, detail: error });
-        emitEvent({ ts: new Date().toISOString(), event: "step.failed", runId: step.run_id, workflowId: wfId, stepId: stepId, detail: error });
-        emitEvent({ ts: new Date().toISOString(), event: "run.failed", runId: step.run_id, workflowId: wfId, detail: "Story retries exhausted" });
+
+      if (newRetry > step.max_retries) {
+        // Mark the step as failed
+        db.prepare(
+          "UPDATE steps SET status = 'failed', output = ?, retry_count = ?, updated_at = datetime('now') WHERE id = ?"
+        ).run(error, newRetry, stepId);
+        
+        // Check for on_exhausted.goto routing before failing the run
+        const stepRouting = db.prepare(
+          "SELECT on_exhausted_goto, step_index FROM steps WHERE id = ?"
+        ).get(stepId) as { on_exhausted_goto: string | null; step_index: number } | undefined;
+
+        if (stepRouting?.on_exhausted_goto) {
+          const jumped = jumpToStep(step.run_id, stepRouting.step_index, stepRouting.on_exhausted_goto, 'on_exhausted_goto');
+          if (jumped) {
+            const wfId2 = getWorkflowId(step.run_id);
+            emitEvent({ ts: new Date().toISOString(), event: "step.failed", runId: step.run_id, workflowId: wfId2, stepId: stepId, detail: error });
+            logger.info(`Step "${stepId}" exhausted retries, routing to "${stepRouting.on_exhausted_goto}"`, { runId: step.run_id });
+            return { retrying: false, runFailed: false };
+          }
+        }
+
+        // No routing — fail the run (existing behavior)
+        db.prepare(
+          "UPDATE runs SET status = 'failed', updated_at = datetime('now') WHERE id = ?"
+        ).run(step.run_id);
+        
+        const wfId2 = getWorkflowId(step.run_id);
+        emitEvent({ ts: new Date().toISOString(), event: "step.failed", runId: step.run_id, workflowId: wfId2, stepId: stepId, detail: error });
+        emitEvent({ ts: new Date().toISOString(), event: "run.failed", runId: step.run_id, workflowId: wfId2, detail: "Step retries exhausted" });
         scheduleRunCronTeardown(step.run_id);
         return { retrying: false, runFailed: true };
-      }
 
-      // Retry the story
-      db.prepare("UPDATE stories SET status = 'pending', retry_count = ?, updated_at = datetime('now') WHERE id = ?").run(newRetry, story.id);
-      db.prepare("UPDATE steps SET status = 'pending', current_story_id = NULL, updated_at = datetime('now') WHERE id = ?").run(stepId);
-      return { retrying: true, runFailed: false };
+      } 
     }
   }
-
   // Single step: existing logic
   const newRetryCount = step.retry_count + 1;
 

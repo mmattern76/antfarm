@@ -23,7 +23,7 @@ function loadWorkflows(): WorkflowDef[] {
   const results: WorkflowDef[] = [];
   try {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
       const ymlPath = path.join(dir, entry.name, "workflow.yml");
       if (!fs.existsSync(ymlPath)) continue;
       const parsed = YAML.parse(fs.readFileSync(ymlPath, "utf-8"));
